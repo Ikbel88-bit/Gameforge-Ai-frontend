@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GameForge Voice Test</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Arial, sans-serif;
+      }
+      body {
+        margin: 0;
+        background: #0f172a;
+        color: #e2e8f0;
+      }
+      .wrap {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+      }
+      p {
+        color: #94a3b8;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: #111827;
+        border: 1px solid #334155;
+        border-radius: 14px;
+        padding: 16px;
+      }
+      label {
+        display: block;
+        margin: 12px 0 6px;
+        font-size: 14px;
+      }
+      input,
+      textarea,
+      button {
+        width: 100%;
+        box-sizing: border-box;
+        border-radius: 10px;
+        border: 1px solid #475569;
+        background: #020617;
+        color: #e2e8f0;
+        padding: 10px 12px;
+        font-size: 14px;
+      }
+      textarea {
+        min-height: 120px;
+        resize: vertical;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .row > button {
+        flex: 1 1 160px;
+      }
+      button {
+        cursor: pointer;
+        background: #1d4ed8;
+        border: none;
+      }
+      button.secondary {
+        background: #334155;
+      }
+      button.danger {
+        background: #b91c1c;
+      }
+      .status {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #0b1220;
+        border: 1px solid #334155;
+      }
+      .log {
+        font-family: Consolas, monospace;
+        font-size: 12px;
+        white-space: pre-wrap;
+        max-height: 340px;
+        overflow: auto;
+      }
+      audio {
+        width: 100%;
+        margin-top: 12px;
+      }
+      .small {
+        font-size: 12px;
+        color: #94a3b8;
+      }
+      code {
+        background: #020617;
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>GameForge Voice Test</h1>
+      <p>
+        Use 2 different accounts. Open this page on both devices, join the same room, then click
+        <code>Start Voice</code>.
+      </p>
+
+      <div class="grid">
+        <section class="card">
+          <label for="backendBase">Backend base URL</label>
+          <input id="backendBase" placeholder="https://your-url or http://192.168.x.x:3000" />
+
+          <label for="jwt">JWT token</label>
+          <textarea id="jwt" placeholder="Paste access token here"></textarea>
+
+          <label for="threadId">Forum ID</label>
+          <input id="threadId" placeholder="forum id" />
+
+          <label for="roomId">Voice channel ID</label>
+          <input id="roomId" placeholder="channel id" />
+
+          <div class="row" style="margin-top: 12px">
+            <button id="saveBtn" type="button" class="secondary">Save Locally</button>
+            <button id="whoamiBtn" type="button" class="secondary">Check Token</button>
+          </div>
+
+          <div class="row" style="margin-top: 10px">
+            <button id="joinBtn" type="button">Join Room</button>
+            <button id="startBtn" type="button">Start Voice</button>
+          </div>
+
+          <div class="row" style="margin-top: 10px">
+            <button id="refreshBtn" type="button" class="secondary">Refresh Participants</button>
+            <button id="leaveBtn" type="button" class="danger">Leave Room</button>
+          </div>
+
+          <div id="status" class="status">Idle</div>
+          <audio id="remoteAudio" autoplay playsinline controls></audio>
+          <div class="small" style="margin-top: 10px">
+            If the phone blocks the microphone on plain HTTP, use an HTTPS tunnel URL for the backend.
+          </div>
+        </section>
+
+        <section class="card">
+          <strong>Current session</strong>
+          <div id="sessionInfo" class="status" style="margin-top: 12px">No user loaded.</div>
+
+          <strong style="display: block; margin-top: 14px">Participants</strong>
+          <div id="participants" class="status" style="margin-top: 12px">No participants yet.</div>
+
+          <strong style="display: block; margin-top: 14px">Logs</strong>
+          <div id="logs" class="status log" style="margin-top: 12px"></div>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const storageKey = "gameforge-voice-test";
+      const rtcConfig = {
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" }
+        ]
+      };
+
+      const els = {
+        backendBase: document.getElementById("backendBase"),
+        jwt: document.getElementById("jwt"),
+        threadId: document.getElementById("threadId"),
+        roomId: document.getElementById("roomId"),
+        status: document.getElementById("status"),
+        logs: document.getElementById("logs"),
+        participants: document.getElementById("participants"),
+        sessionInfo: document.getElementById("sessionInfo"),
+        remoteAudio: document.getElementById("remoteAudio"),
+        saveBtn: document.getElementById("saveBtn"),
+        whoamiBtn: document.getElementById("whoamiBtn"),
+        joinBtn: document.getElementById("joinBtn"),
+        startBtn: document.getElementById("startBtn"),
+        refreshBtn: document.getElementById("refreshBtn"),
+        leaveBtn: document.getElementById("leaveBtn")
+      };
+
+      const state = {
+        me: null,
+        joined: false,
+        joinedAtIso: null,
+        participants: [],
+        localStream: null,
+        peerConnections: new Map(),
+        pendingIce: new Map(),
+        pollingTimer: null,
+        lastSignalAt: null,
+        isMakingOffer: new Map()
+      };
+
+      function log(message, data) {
+        const line = `[${new Date().toLocaleTimeString()}] ${message}`;
+        els.logs.textContent += data ? `${line} ${JSON.stringify(data)}\n` : `${line}\n`;
+        els.logs.scrollTop = els.logs.scrollHeight;
+        console.log(line, data || "");
+      }
+
+      function setStatus(text) {
+        els.status.textContent = text;
+      }
+
+      function getConfig() {
+        return {
+          backendBase: (els.backendBase.value || "").trim().replace(/\/+$/, ""),
+          jwt: (els.jwt.value || "").trim(),
+          threadId: (els.threadId.value || "").trim(),
+          roomId: (els.roomId.value || "").trim()
+        };
+      }
+
+      function saveConfig() {
+        localStorage.setItem(storageKey, JSON.stringify(getConfig()));
+        log("Configuration saved locally");
+      }
+
+      function loadConfig() {
+        try {
+          const raw = localStorage.getItem(storageKey);
+          if (!raw) return;
+          const saved = JSON.parse(raw);
+          els.backendBase.value = saved.backendBase || `${location.origin}`;
+          els.jwt.value = saved.jwt || "";
+          els.threadId.value = saved.threadId || "";
+          els.roomId.value = saved.roomId || "";
+        } catch (err) {
+          console.warn(err);
+        }
+      }
+
+      function authHeaders() {
+        const { jwt } = getConfig();
+        return {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${jwt}`
+        };
+      }
+
+      async function api(path, options) {
+        const { backendBase } = getConfig();
+        if (!backendBase) throw new Error("Missing backend base URL");
+        const response = await fetch(`${backendBase}${path}`, options);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.message || `HTTP ${response.status}`);
+        }
+        return data;
+      }
+
+      async function fetchMe() {
+        const data = await api("/api/users/me", {
+          method: "GET",
+          headers: authHeaders()
+        });
+        state.me = {
+          userId: String(data._id || data.id || data.userId || ""),
+          username: data.username || data.name || "unknown"
+        };
+        els.sessionInfo.textContent = `User: ${state.me.username} (${state.me.userId})`;
+        log("Authenticated as", state.me);
+        return state.me;
+      }
+
+      async function refreshParticipants() {
+        const { threadId, roomId } = getConfig();
+        const data = await api(`/api/forum/channels/${roomId}/voice/participants?forumId=${encodeURIComponent(threadId)}`, {
+          method: "GET",
+          headers: {
+            Authorization: authHeaders().Authorization
+          }
+        });
+        const rawParticipants = Array.isArray(data.participants) ? data.participants : [];
+        state.participants = rawParticipants
+          .map((p) => {
+            if (typeof p === "string") {
+              return { userId: p, username: "" };
+            }
+            const userId = String(p?.userId || p?.id || p?._id || "");
+            const username = p?.username || p?.name || "";
+            return { ...p, userId, username };
+          })
+          .filter((p) => p && p.userId);
+        const voiceStatesList = Array.isArray(data.voiceStates)
+          ? data.voiceStates
+          : data.voiceStates && typeof data.voiceStates === "object"
+            ? Object.values(data.voiceStates)
+            : [];
+        const text = state.participants.length
+          ? state.participants
+              .map((p) => {
+                const voiceState = (voiceStatesList || []).find((v) => v && String(v.userId || v.id || v._id || "") === p.userId);
+                const flags = [];
+                if (voiceState?.muted) flags.push("muted");
+                if (voiceState?.deafened) flags.push("deafened");
+                return `${p.username || p.userId} (${p.userId})${flags.length ? ` - ${flags.join(", ")}` : ""}`;
+              })
+              .join("\n")
+          : "No participants found.";
+        els.participants.textContent = text;
+        log("Participants refreshed", { count: state.participants.length });
+        return state.participants;
+      }
+
+      function getPeerIdList() {
+        return state.participants
+          .map((p) => p.userId)
+          .filter((userId) => userId && state.me && userId !== state.me.userId);
+      }
+
+      async function joinRoom() {
+        const { threadId, roomId } = getConfig();
+        if (!state.me) {
+          await fetchMe();
+        }
+        await api(`/api/forum/channels/${roomId}/voice/join?forumId=${encodeURIComponent(threadId)}`, {
+          method: "POST",
+          headers: {
+            Authorization: authHeaders().Authorization
+          }
+        });
+        state.joined = true;
+        state.joinedAtIso = new Date().toISOString();
+        state.lastSignalAt = null;
+        setStatus("Joined room");
+        log("Joined voice room");
+        await refreshParticipants();
+        startSignalPolling();
+      }
+
+      async function leaveRoom() {
+        const { threadId, roomId } = getConfig();
+        stopSignalPolling();
+        for (const pc of state.peerConnections.values()) {
+          pc.close();
+        }
+        state.peerConnections.clear();
+        state.pendingIce.clear();
+        if (state.localStream) {
+          state.localStream.getTracks().forEach((track) => track.stop());
+          state.localStream = null;
+        }
+        if (state.joined) {
+          await api(`/api/forum/channels/${roomId}/voice/leave?forumId=${encodeURIComponent(threadId)}`, {
+            method: "POST",
+            headers: {
+              Authorization: authHeaders().Authorization
+            }
+          }).catch((err) => log("Leave request failed", { error: err.message }));
+        }
+        state.joined = false;
+        state.lastSignalAt = null;
+        state.joinedAtIso = null;
+        els.remoteAudio.srcObject = null;
+        setStatus("Left room");
+        log("Left voice room");
+      }
+
+      async function ensureLocalStream() {
+        if (state.localStream) return state.localStream;
+        state.localStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          },
+          video: false
+        });
+        // If a peer connection already exists (incoming offer arrived first),
+        // attach local tracks so we can send audio both ways.
+        for (const pc of state.peerConnections.values()) {
+          const existingAudioSender = pc.getSenders().some((s) => s.track && s.track.kind === "audio");
+          if (!existingAudioSender) {
+            state.localStream.getTracks().forEach((track) => pc.addTrack(track, state.localStream));
+          }
+        }
+        log("Local microphone ready");
+        return state.localStream;
+      }
+
+      function queueIceCandidate(peerId, candidate) {
+        const queued = state.pendingIce.get(peerId) || [];
+        queued.push(candidate);
+        state.pendingIce.set(peerId, queued);
+      }
+
+      async function flushQueuedIce(peerId, pc) {
+        const queued = state.pendingIce.get(peerId) || [];
+        for (const candidate of queued) {
+          await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        }
+        if (queued.length) {
+          log("Flushed queued ICE candidates", { peerId, count: queued.length });
+        }
+        state.pendingIce.delete(peerId);
+      }
+
+      async function sendSignal(type, toUserId, payload) {
+        const { threadId, roomId } = getConfig();
+        await api(`/api/forum/channels/${roomId}/voice/signal?forumId=${encodeURIComponent(threadId)}`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ type, toUserId, payload: payload || {} })
+        });
+        log("Signal sent", { type, toUserId });
+      }
+
+      function createPeerConnection(peerId) {
+        let pc = state.peerConnections.get(peerId);
+        if (pc) return pc;
+
+        pc = new RTCPeerConnection(rtcConfig);
+        state.peerConnections.set(peerId, pc);
+        state.isMakingOffer.set(peerId, false);
+
+        const local = state.localStream;
+        if (local) {
+          local.getTracks().forEach((track) => pc.addTrack(track, local));
+        }
+
+        pc.onicecandidate = async (event) => {
+          if (!event.candidate) return;
+          try {
+            await sendSignal("ice", peerId, { candidate: event.candidate.toJSON() });
+          } catch (err) {
+            log("Failed to send ICE candidate", { error: err.message, peerId });
+          }
+        };
+
+        pc.ontrack = (event) => {
+          const [stream] = event.streams;
+          if (stream) {
+            els.remoteAudio.srcObject = stream;
+            log("Remote audio track attached", { peerId });
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          log("Peer connection state", { peerId, state: pc.connectionState });
+        };
+
+        return pc;
+      }
+
+      function isPolitePeer(peerId) {
+        // Deterministic tie-breaker to avoid "offer glare":
+        // higher userId becomes "polite" (accepts remote offers), lower becomes "impolite" (ignores collisions).
+        const me = String(state.me?.userId || "");
+        const other = String(peerId || "");
+        return me > other;
+      }
+
+      async function startOfferForPeer(peerId) {
+        const pc = createPeerConnection(peerId);
+        if (pc.signalingState !== "stable") return;
+        if (state.isMakingOffer.get(peerId)) return;
+        state.isMakingOffer.set(peerId, true);
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true
+        });
+        await pc.setLocalDescription(offer);
+        await sendSignal("offer", peerId, { sdp: pc.localDescription });
+        log("Offer created", { peerId });
+        state.isMakingOffer.set(peerId, false);
+      }
+
+      async function handleOffer(fromUserId, payload) {
+        const pc = createPeerConnection(fromUserId);
+        const remoteSdp = payload && payload.sdp;
+        if (!remoteSdp) return;
+        // Ensure we have a local audio track before creating the answer,
+        // otherwise the remote peer can connect but hear nothing from us.
+        await ensureLocalStream();
+
+        const polite = isPolitePeer(fromUserId);
+        const offerCollision = state.isMakingOffer.get(fromUserId) || pc.signalingState !== "stable";
+        if (offerCollision && !polite) {
+          log("Ignoring offer due to collision (impolite peer)", { fromUserId });
+          return;
+        }
+
+        if (offerCollision && polite) {
+          try {
+            await pc.setLocalDescription({ type: "rollback" });
+            log("Rolled back local description (polite peer)", { fromUserId });
+          } catch (e) {
+            // ignore rollback errors
+          }
+        }
+
+        await pc.setRemoteDescription(new RTCSessionDescription(remoteSdp));
+        await flushQueuedIce(fromUserId, pc);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await sendSignal("answer", fromUserId, { sdp: pc.localDescription });
+        log("Answer created", { fromUserId });
+      }
+
+      async function handleAnswer(fromUserId, payload) {
+        const pc = state.peerConnections.get(fromUserId);
+        if (!pc || !payload || !payload.sdp) return;
+        // Only apply answer if we actually have a pending local offer.
+        if (pc.signalingState !== "have-local-offer") {
+          log("Ignoring answer in unexpected state", { fromUserId, state: pc.signalingState });
+          return;
+        }
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        await flushQueuedIce(fromUserId, pc);
+        log("Answer applied", { fromUserId });
+      }
+
+      async function handleIce(fromUserId, payload) {
+        const candidate = payload && payload.candidate;
+        if (!candidate) return;
+        const pc = state.peerConnections.get(fromUserId);
+        if (!pc || !pc.remoteDescription) {
+          queueIceCandidate(fromUserId, candidate);
+          log("Queued ICE candidate", { fromUserId });
+          return;
+        }
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        log("ICE candidate applied", { fromUserId });
+      }
+
+      async function processSignal(event) {
+        if (!state.me || event.fromUserId === state.me.userId) return;
+        log("Signal received", { type: event.type, fromUserId: event.fromUserId });
+        if (event.type === "offer") {
+          await handleOffer(event.fromUserId, event.payload);
+        } else if (event.type === "answer") {
+          await handleAnswer(event.fromUserId, event.payload);
+        } else if (event.type === "ice") {
+          await handleIce(event.fromUserId, event.payload);
+        }
+      }
+
+      async function pollSignals() {
+        if (!state.joined) return;
+        const { threadId, roomId } = getConfig();
+        let query = `?limit=100`;
+        if (state.lastSignalAt) {
+          query += `&since=${encodeURIComponent(state.lastSignalAt)}`;
+        } else if (state.joinedAtIso) {
+          query += `&since=${encodeURIComponent(state.joinedAtIso)}`;
+        }
+
+        try {
+          const data = await api(`/api/forum/channels/${roomId}/voice/signals${query}&forumId=${encodeURIComponent(threadId)}`, {
+            method: "GET",
+            headers: {
+              Authorization: authHeaders().Authorization
+            }
+          });
+          const events = Array.isArray(data.events) ? data.events : [];
+          for (const event of events) {
+            if (event.createdAt) {
+              state.lastSignalAt = event.createdAt;
+            }
+            await processSignal(event);
+          }
+        } catch (err) {
+          log("Signal polling error", { error: err.message });
+        }
+      }
+
+      function startSignalPolling() {
+        stopSignalPolling();
+        state.pollingTimer = setInterval(() => {
+          pollSignals();
+        }, 1200);
+        pollSignals();
+        log("Started signal polling");
+      }
+
+      function stopSignalPolling() {
+        if (state.pollingTimer) {
+          clearInterval(state.pollingTimer);
+          state.pollingTimer = null;
+          log("Stopped signal polling");
+        }
+      }
+
+      async function startVoice() {
+        if (!state.joined) {
+          await joinRoom();
+        }
+        await ensureLocalStream();
+        await refreshParticipants();
+        const peers = getPeerIdList();
+        if (!peers.length) {
+          setStatus("Joined. Waiting for the other participant...");
+          log("No peer found yet");
+          return;
+        }
+        // Only the deterministic "caller" sends offers to avoid glare.
+        for (const peerId of peers) {
+          const me = String(state.me?.userId || "");
+          const other = String(peerId || "");
+          if (me < other) {
+            await startOfferForPeer(peerId);
+          } else {
+            log("Waiting for peer offer (deterministic callee)", { peerId });
+          }
+        }
+        setStatus("Voice negotiation started");
+      }
+
+      function assertFields() {
+        const cfg = getConfig();
+        if (!cfg.backendBase || !cfg.jwt || !cfg.threadId || !cfg.roomId) {
+          throw new Error("Fill backend URL, JWT, threadId, and roomId first");
+        }
+      }
+
+      els.saveBtn.addEventListener("click", () => {
+        saveConfig();
+        setStatus("Saved locally");
+      });
+
+      els.whoamiBtn.addEventListener("click", async () => {
+        try {
+          assertFields();
+          await fetchMe();
+          setStatus("Token is valid");
+        } catch (err) {
+          setStatus(err.message);
+          log("Check token failed", { error: err.message });
+        }
+      });
+
+      els.joinBtn.addEventListener("click", async () => {
+        try {
+          assertFields();
+          await joinRoom();
+        } catch (err) {
+          setStatus(err.message);
+          log("Join failed", { error: err.message });
+        }
+      });
+
+      els.refreshBtn.addEventListener("click", async () => {
+        try {
+          assertFields();
+          await refreshParticipants();
+          setStatus("Participants refreshed");
+        } catch (err) {
+          setStatus(err.message);
+          log("Refresh failed", { error: err.message });
+        }
+      });
+
+      els.startBtn.addEventListener("click", async () => {
+        try {
+          assertFields();
+          await startVoice();
+        } catch (err) {
+          setStatus(err.message);
+          log("Start voice failed", { error: err.message });
+        }
+      });
+
+      els.leaveBtn.addEventListener("click", async () => {
+        try {
+          await leaveRoom();
+        } catch (err) {
+          setStatus(err.message);
+          log("Leave failed", { error: err.message });
+        }
+      });
+
+      loadConfig();
+      if (!els.backendBase.value) {
+        els.backendBase.value = location.origin;
+      }
+      log("Page ready");
+    </script>
+  </body>
+</html>
